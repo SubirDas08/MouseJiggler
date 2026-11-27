@@ -28,6 +28,10 @@ Optional actions are only sent if the app under the pointer is the active window
 
 To save settings for later, type a name into **Profile** and click **Save profile**. Select a saved name to load it; loading never starts a run. Custom profiles are stored locally under `%LOCALAPPDATA%\MouseJiggler`.
 
+Keep private workspace files under `local\`, `private\`, or `data\` at the repository root; Git ignores those folders. Ignore rules do not remove files already tracked by Git.
+
+Click **Collapse** to shrink the window to **Start**, **Stop**, and the status. To expand it again, right-click the title bar (or press **Alt+Space**) and choose **Toggle compact view**. An active run continues when switching views. Starting with optional mouse actions enabled opens the full view for confirmation before any input is sent.
+
 The app starts idle. It uses one Windows Forms timer, does not poll while stopped or during an unlimited Keep Awake run, and does not install a background service.
 
 ## Checks

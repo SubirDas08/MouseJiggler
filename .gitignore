@@ -1,2 +1,27 @@
+# Build and test output
 bin/
 obj/
+TestResults/
+*.binlog
+
+# Local IDE state (keep the shared VS Code task)
+.vs/
+*.user
+*.suo
+/.vscode/*
+!/.vscode/tasks.json
+
+# Local settings and private data
+.env
+.env.*
+!.env.example
+*.local
+*.local.*
+profiles.json
+/local/
+/private/
+/data/
+*.log
+*.pfx
+*.p12
+*.key

@@ -24,6 +24,7 @@ internal sealed class JigglerForm : Form
     private readonly Button start = new() { Text = "&Start", AutoSize = true };
     private readonly Button stop = new() { Text = "S&top", AutoSize = true, Enabled = false };
     private readonly Button confirm = new() { Text = "Confirm &input", AutoSize = true, Visible = false };
+    private readonly Button collapse = new() { Text = "Co&llapse", AutoSize = true };
     private readonly Label status = new() { Text = "Ready.", AutoSize = true, Dock = DockStyle.Fill, Padding = new(12, 8, 12, 8) };
     private readonly TableLayoutPanel page = new()
     {
@@ -35,6 +36,11 @@ internal sealed class JigglerForm : Form
         AutoSize = true, ColumnCount = 2, RowCount = 11, Dock = DockStyle.Fill,
         Padding = new(14), Margin = new(0, 0, 10, 0), BorderStyle = BorderStyle.FixedSingle
     };
+    private readonly Label heading = new()
+    {
+        Text = "Mouse Jiggler", AutoSize = true, Margin = new(0, 0, 0, 12), Dock = DockStyle.Fill
+    };
+    private readonly TableLayoutPanel body = new() { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
     private readonly Dictionary<Control, SettingsValue> settingsValues = [];
     private readonly Font titleFont = new(DefaultFont.FontFamily, 23f, FontStyle.Bold);
     private readonly Font sectionFont = new(DefaultFont.FontFamily, 12f, FontStyle.Bold);
@@ -58,6 +64,9 @@ internal sealed class JigglerForm : Form
     private MoveState movementState;
     private bool actionSkipped;
     private JigglerProfile? pendingInput;
+    private bool compact;
+    private bool wasMaximized;
+    private Size expandedSize;
 
     private const uint Continuous = 0x80000000;
     private const uint SystemRequired = 0x00000001;
@@ -66,6 +75,10 @@ internal sealed class JigglerForm : Form
     private const int SessionLock = 0x7;
     private const int MinimumClientWidth = 720;
     private const int MinimumClientHeight = 582;
+    private const int CompactClientWidth = 360;
+    private const int CompactClientHeight = 140;
+    private const int SystemCommandMessage = 0x0112;
+    private const int CompactViewCommand = 0x1000;
     private const uint SetRedrawMessage = 0x000B;
     private const uint RedrawPage = 0x0001 | 0x0080; // RDW_INVALIDATE | RDW_ALLCHILDREN
 
@@ -147,14 +160,9 @@ internal sealed class JigglerForm : Form
         page.RowStyles.Add(new(SizeType.AutoSize));
         page.RowStyles.Add(new(SizeType.AutoSize));
 
-        var heading = new Label
-        {
-            Text = "Mouse Jiggler", Font = titleFont, AutoSize = true,
-            AccessibleRole = AccessibleRole.StaticText, Margin = new(0, 0, 0, 12), Dock = DockStyle.Fill
-        };
+        heading.Font = titleFont;
         page.Controls.Add(heading, 0, 0);
 
-        var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
         body.ColumnStyles.Add(new(SizeType.Percent, 47));
         body.ColumnStyles.Add(new(SizeType.Percent, 53));
         page.Controls.Add(body, 0, 1);
@@ -195,9 +203,9 @@ internal sealed class JigglerForm : Form
         });
 
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Dock = DockStyle.Fill, Margin = new(0, 14, 0, 6) };
-        foreach (Button button in new[] { start, stop, save, confirm })
+        foreach (Button button in new[] { start, stop, save, collapse, confirm })
             button.Padding = new(9, 3, 9, 3);
-        buttons.Controls.AddRange([start, stop, save, confirm]);
+        buttons.Controls.AddRange([start, stop, save, collapse, confirm]);
         page.Controls.Add(buttons, 0, 2);
         status.Dock = DockStyle.Top;
         status.Margin = Padding.Empty;
@@ -213,6 +221,7 @@ internal sealed class JigglerForm : Form
                 StartRun(settings);
         };
         stop.Click += (_, _) => StopRun("Stopped.");
+        collapse.Click += (_, _) => SetCompact(true);
         save.Click += (_, _) => SaveProfile();
         profiles.SelectionChangeCommitted += (_, _) => ApplyProfile();
         mode.SelectedIndexChanged += (_, _) => UpdateSettings();
@@ -239,11 +248,57 @@ internal sealed class JigglerForm : Form
         FitToWorkingArea(Screen.FromRectangle(e.SuggestedRectangle).WorkingArea);
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        IntPtr menu = GetSystemMenu(Handle, false);
+        if (menu == IntPtr.Zero || !AppendMenu(menu, 0, CompactViewCommand, "Toggle compact view"))
+            Trace.TraceWarning("Windows could not add the compact view command to the title-bar menu.");
+    }
+
+    private void SetCompact(bool value)
+    {
+        if (value == compact || (value && pendingInput is not null))
+            return;
+
+        Rectangle workArea = Screen.FromControl(this).WorkingArea;
+        if (value)
+        {
+            wasMaximized = WindowState == FormWindowState.Maximized;
+            if (wasMaximized)
+                WindowState = FormWindowState.Normal;
+            expandedSize = new(Width * 96 / DeviceDpi, Height * 96 / DeviceDpi);
+        }
+
+        compact = value;
+        SuspendLayout();
+        page.SuspendLayout();
+        try
+        {
+            heading.Visible = body.Visible = save.Visible = collapse.Visible = !compact;
+            ShowIcon = MaximizeBox = !compact;
+            page.RowStyles[1].Height = compact ? 0 : LogicalToDeviceUnits(390);
+            FitToWorkingArea(workArea);
+            Size target = compact ? MinimumSize : LogicalToDeviceUnits(expandedSize);
+            Size = new(Math.Min(target.Width, workArea.Width), Math.Min(target.Height, workArea.Height));
+            Location = new(Math.Clamp(Left, workArea.Left, workArea.Right - Width),
+                Math.Clamp(Top, workArea.Top, workArea.Bottom - Height));
+            if (!compact && wasMaximized)
+                WindowState = FormWindowState.Maximized;
+        }
+        finally
+        {
+            page.ResumeLayout(performLayout: true);
+            ResumeLayout(performLayout: true);
+        }
+    }
+
     private void FitToWorkingArea(Rectangle workingArea)
     {
-        int contentWidth = LogicalToDeviceUnits(MinimumClientWidth);
+        int contentWidth = LogicalToDeviceUnits(compact ? CompactClientWidth : MinimumClientWidth);
         page.MinimumSize = new(contentWidth, 0);
-        Size required = SizeFromClientSize(new(contentWidth, LogicalToDeviceUnits(MinimumClientHeight)));
+        int contentHeight = LogicalToDeviceUnits(compact ? CompactClientHeight : MinimumClientHeight);
+        Size required = SizeFromClientSize(new(contentWidth, contentHeight));
         MinimumSize = new(Math.Min(required.Width, workingArea.Width), Math.Min(required.Height, workingArea.Height));
         if (WindowState == FormWindowState.Normal)
             Size = new(Math.Min(Width, workingArea.Width), Math.Min(Height, workingArea.Height));
@@ -407,6 +462,7 @@ internal sealed class JigglerForm : Form
         JigglerProfile settings = CaptureProfile("");
         if (settings.Scroll || settings.RightClick)
         {
+            SetCompact(false);
             pendingInput = settings;
             UpdateSettings("Confirm to send real mouse input to the active app under the pointer. Right-clicking can open menus.");
             stop.Focus();
@@ -626,6 +682,11 @@ internal sealed class JigglerForm : Form
 
     protected override void WndProc(ref Message message)
     {
+        if (message.Msg == SystemCommandMessage && (message.WParam.ToInt64() & 0xFFF0) == CompactViewCommand)
+        {
+            SetCompact(!compact);
+            return;
+        }
         if (message.Msg == SessionChangeMessage && message.WParam == SessionLock && schedule is not null)
             StopRun("Stopped: Windows session locked.");
         base.WndProc(ref message);
@@ -670,6 +731,7 @@ internal sealed class JigglerForm : Form
             start.Enabled = editable && !keepingAwake;
             stop.Enabled = running || pending || keepingAwake;
             save.Enabled = editable && canSaveProfiles;
+            collapse.Enabled = !pending;
             confirm.Visible = pending;
             if (newStatus is not null)
                 status.Text = newStatus;
@@ -723,6 +785,13 @@ internal sealed class JigglerForm : Form
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetSystemMenu(IntPtr window, [MarshalAs(UnmanagedType.Bool)] bool revert);
+
+    [DllImport("user32.dll", EntryPoint = "AppendMenuW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AppendMenu(IntPtr menu, uint flags, nuint item, string text);
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
     private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
